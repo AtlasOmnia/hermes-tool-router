@@ -16,21 +16,37 @@ A **preset** sets the tool list for one chat. **Automatic routing** is optional:
 
 ## Tool presets: pick the tools for a chat
 
-Every tool Hermes offers is sent to the model on every turn and survives every compression. On a small local setup (for example a 16 GB GPU running Hermes at 64k context) that is a large, fixed slice of the window. If you know a chat will not involve coding, say so:
+### Desktop walkthrough
+
+In **Capabilities → Plugins**, rescan and enable the plugin and its **Desktop** component. Open a chat in a profile running the router.
+
+**1. Choose tools for this chat.** Click **Tools** beside the model picker, then click **coding**. The checkmark moves from **All tools** to **coding**. On a fresh draft, wait for the preset command to finish before sending your first prompt.
+
+<img src="docs/screenshots/choose.png" width="320" alt="Tools: all menu with All tools checked. The coding row includes terminal, files and code.">
+
+**2. Set a different default for new chats.** Reopen **Tools** and click the pin to the right of **daily**. The pin marks the profile default; the checkmark still shows **coding** for this chat. Pin **All tools** to clear the default, or click the **All tools** row to clear just this chat’s preset. Neither action turns off automatic routing.
+
+<img src="docs/screenshots/pin.png" width="320" alt="The daily row is pinned and marked default, while coding is checked and the button reads Tools: coding.">
+
+**3. Customize a preset.** Click **Edit presets…**, select **daily** or **New preset**, then check the toolsets you want. For example, keep **cronjob** checked for reminders. Click **Save**. Changes apply from the next message.
+
+<img src="docs/screenshots/edit.png" width="612" alt="Tool presets editor showing daily, Start new chats on this preset checked, cronjob selected and the Save button at the bottom right.">
+
+*Captured with the plugin and Hermes Desktop components in an isolated demo profile. Available toolsets vary by installation.*
+
+### Slash commands
+
+Use these commands instead of the picker on older desktops or in the CLI:
 
 ```text
-/router preset            # list your presets and show this chat's
-/router preset daily      # this chat sends only the "daily" tools from the next message
-/router preset off        # back to the full tool list
+/router preset            # list presets and show this chat’s choice
+/router preset coding     # use coding in this chat
+/router preset off        # remove this chat’s preset
 ```
 
-In Hermes Desktop, open **Capabilities → Plugins**, rescan, and enable the plugin and its **Desktop** component. Look for **Tools** next to the model picker in a profile running the router.
+### Preset configuration
 
-- **Pick a row** to change just this chat. On a fresh draft the picker runs `/router preset <name>` in that composer. Wait for the command response before sending your prompt. It creates a session without asking the model, so another chat cannot claim your choice. On older desktops, type the command yourself.
-- **Choose All tools** (`/router preset off`) to remove this chat’s preset, even if a default is pinned. This does not disable automatic routing or enable tools the host has disabled.
-- **Pin a row** to change the profile default for future chats. Pin **All tools** to clear the default. Existing chats keep their choices. Cron runs skip the default.
-
-**Edit presets...** at the bottom of that menu opens an editor: add, rename or delete presets, tick the toolsets each one keeps (the always-included ones are shown ticked), and choose which preset new chats start on. Saving writes `<profile>/plugin-data/hermes-token-router/presets.yaml`, which then replaces every preset setting in config.yaml (and is never touched by plugin updates). Chats pinned to a renamed preset follow the new name; chats on a deleted preset go back to all tools. **Use config.yaml** in the editor deletes that file.
+The editor saves to `<profile>/plugin-data/hermes-token-router/presets.yaml`. This file overrides preset settings in `config.yaml` and survives plugin updates. Renaming a preset moves its chats to the new name. Deleting one removes that preset from its chats. **Use config.yaml** deletes the editor’s override file.
 
 Presets are yours to name and fill in, in the plugin's config.yaml (the shipped `daily`, `research` and `coding` are examples to rename, edit or delete):
 
