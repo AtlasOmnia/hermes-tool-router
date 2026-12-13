@@ -1,6 +1,6 @@
 name: hermes-token-router
-version: 0.2.0-rc1
-description: "First-turn, session-sticky Hermes tool-surface routing with monotonic recovery."
+version: 0.3.0
+description: "Per-chat tool presets and optional first-turn tool routing for Hermes."
 author: "Jonathan Rivera"
 license: MIT
 kind: standalone
@@ -10,7 +10,11 @@ provides_hooks:
   - post_tool_call
   - pre_tool_call
   - on_session_end
+  - subagent_start
+  - post_compaction
+  - on_session_delete
 provides_middleware:
   - tool_request
+  - llm_request
 provides_tools:
   - request_toolset

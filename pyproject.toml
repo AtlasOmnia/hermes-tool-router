@@ -6,8 +6,8 @@
 # pip and `python -m build` fall back to setuptools (PEP 517 default backend).
 [project]
 name = "hermes-tool-router"
-version = "0.2.0rc1"
-description = "First-turn, session-sticky tool-surface router for Hermes Agent"
+version = "0.3.0"
+description = "Per-chat tool presets and optional first-turn routing for Hermes Agent"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -26,7 +26,7 @@ packages = ["hermes_token_router_plugin"]
 package-dir = {hermes_token_router_plugin = "."}
 
 [tool.setuptools.package-data]
-hermes_token_router_plugin = ["config.yaml", "plugin.yaml"]
+hermes_token_router_plugin = ["config.yaml", "plugin.yaml", "desktop/plugin.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
