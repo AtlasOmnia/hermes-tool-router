@@ -153,7 +153,40 @@ except ImportError:  # pragma: no cover - direct loader fallback
         surface_is_router_committed,
     )
 
+try:
+    from . import presets as _presets_mod
+    from .config import _current_profile_name
+except ImportError:  # pragma: no cover - direct loader fallback
+    import presets as _presets_mod
+    from config import _current_profile_name
+
 logger = logging.getLogger(__name__)
+
+# Named tool presets (/router preset <name>): independent of automatic routing,
+# off only through the HERMES_TOKEN_ROUTER_ENABLED=off kill switch.
+_PRESETS = _presets_mod.PresetRuntime(
+    load_cfg=lambda: _load_config() if CONFIG_FILE.exists() else {},
+    profile_name=_current_profile_name,
+    kill_switch_off=lambda: _env_override() is False,
+    cfg_cache_key=lambda: (CONFIG_FILE.stat().st_mtime_ns, CONFIG_FILE.stat().st_size),
+    describe_toolset=lambda name: _toolset_description(name),
+)
+
+
+def _toolset_description(name: str) -> str:
+    try:
+        from .policy import TOOLSET_DESCRIPTIONS
+    except ImportError:  # pragma: no cover - direct loader fallback
+        from policy import TOOLSET_DESCRIPTIONS
+    return str(TOOLSET_DESCRIPTIONS.get(name, ""))
+
+
+def _preset_blocks(session_id: str, tool_name: str) -> bool:
+    """True when the chat's tool preset blocks the tool: routing must not recover it."""
+    try:
+        return bool(session_id and _PRESETS.blocks(session_id, tool_name))
+    except Exception:  # noqa: BLE001 - never let presets break routing
+        return False
 
 # Registration is checked at plugin startup. If a Hermes update removes either
 # recovery mechanism, routing must fail open rather than leave a narrowed
@@ -370,7 +403,10 @@ def _routing_settings(cfg: Any, agent: Any = None) -> dict[str, Any]:
 
 
 _ROUTER_HELP = (
-    "Usage: /router on | off | status | reset\n"
+    "Usage: /router on | off | status | reset | preset [<name> | off]\n"
+    "  preset         list the tool presets and show this chat's\n"
+    "  preset <name>  send only that preset's tools in this chat (saved with the chat)\n"
+    "  preset off     back to the full tool list in this chat\n"
     "  off    stop routing now; a narrowed session gets its full tool list back on the next turn\n"
     "  on     route new sessions (and sessions not yet routed) from the next turn\n"
     "  reset  follow the plugin's config.yaml again\n"
@@ -379,12 +415,26 @@ _ROUTER_HELP = (
 )
 
 
-def router_command(raw_args: str = "") -> str:
+def router_command(raw_args: str = "", *, session_id: str = "", **_context: Any) -> str:
     """Slash command handler: no model call, no core change."""
     global _RUNTIME_OVERRIDE
     arg = (raw_args or "").strip().lower()
+    if arg == "preset" or arg.startswith("preset "):
+        try:
+            reply = _PRESETS.command(arg[len("preset"):], session_id=str(session_id or ""))
+            if arg.strip() != "preset" and session_id:
+                _notify_preset_changed(str(session_id), _PRESETS.state(str(session_id)))
+            return reply
+        except Exception as exc:  # noqa: BLE001 - a command must answer, never raise
+            logger.warning("%s: /router preset failed: %s", PLUGIN_NAME, exc)
+            return f"Tool presets unavailable: {exc}"
     if arg in {"", "status"}:
-        return _router_status_text()
+        status = _router_status_text()
+        try:
+            status += "\n" + _PRESETS.describe(str(session_id or ""))
+        except Exception as exc:  # noqa: BLE001 - status must never fail
+            logger.debug("%s: preset status unavailable: %s", PLUGIN_NAME, exc)
+        return status
     if arg in {"help", "-h", "--help"}:
         return _ROUTER_HELP
     if arg in {"off", "disable", "0", "false"}:
@@ -468,11 +518,12 @@ def register(ctx) -> None:
         ctx.register_command(
             "router",
             handler=router_command,
-            description="Turn the tool router on or off for this Hermes process (no model call).",
-            args_hint="on|off|status",
+            description="Tool router on/off, and this chat's tool preset (no model call).",
+            args_hint="on|off|status|preset [<name>|off]",
         )
     except Exception as exc:  # noqa: BLE001 - older hosts lack register_command
         logger.debug("%s: /router command unavailable: %s", PLUGIN_NAME, exc)
+    _register_presets(ctx)
     try:
         ctx.register_middleware("tool_request", tool_request_middleware)
         _recovery_middleware_registered = True
@@ -500,6 +551,125 @@ def register(ctx) -> None:
         _recovery_middleware_registered,
         _recovery_tool_registered,
     )
+
+
+def _register_presets(ctx) -> None:
+    """Wire tool presets; each piece is optional so an older host degrades, never fails."""
+    try:
+        ctx.register_middleware("llm_request", _PRESETS.llm_request_middleware)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s: tool presets unavailable (no llm_request middleware): %s", PLUGIN_NAME, exc)
+        return
+    ctx.register_hook("pre_tool_call", _PRESETS.pre_tool_call)
+    try:
+        from hermes_cli.plugins import VALID_HOOKS
+    except Exception:  # noqa: BLE001
+        VALID_HOOKS = set()
+    _register_preset_rpc(ctx)
+    for hook, fn in (
+        ("subagent_start", _PRESETS.on_subagent_start),
+        ("post_compaction", _PRESETS.on_post_compaction),
+        ("on_session_delete", _PRESETS.on_session_delete),
+    ):
+        if hook in VALID_HOOKS:
+            ctx.register_hook(hook, fn)
+
+
+_PRESET_CTX: Any = None
+
+
+def _agent_session_id(conversation_id: str) -> str:
+    """The agent's current session id for a desktop conversation id (differs after compaction)."""
+    if not conversation_id:
+        return ""
+    try:
+        from gateway.run_api import _ACTIVE_RUNNER
+        from gateway.session_authorities import active_authority
+        from gateway.session_contract import SessionRef
+
+        authority = active_authority(_ACTIVE_RUNNER) if _ACTIVE_RUNNER is not None else None
+        if authority is not None:
+            agent = authority.agent(SessionRef(authority.profile_id, conversation_id))
+            current = getattr(agent, "session_id", None)
+            if isinstance(current, str) and current:
+                return current
+    except Exception as exc:  # noqa: BLE001 - no live agent yet, or another host layout
+        logger.debug("%s: using conversation id for preset: %s", PLUGIN_NAME, exc)
+    return conversation_id
+
+
+def _notify_preset_changed(session_id: str, state: dict[str, Any]) -> None:
+    ctx = _PRESET_CTX
+    if ctx is None or not session_id or not hasattr(ctx, "emit_to_session"):
+        return
+    try:
+        ctx.emit_to_session(session_id, "preset.changed", {"current": state.get("current")})
+    except Exception as exc:  # noqa: BLE001 - a missing viewer must not fail the change
+        logger.debug("%s: preset event not delivered: %s", PLUGIN_NAME, exc)
+
+
+def preset_state_rpc(params: Any = None, *, session_id: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    """plugin.<id>.preset.state: the desktop picker's view of one chat."""
+    conv = str(session_id or "")
+    state = _PRESETS.state(_agent_session_id(conv))
+    state["session_id"] = conv or None
+    return state
+
+
+def preset_set_rpc(params: Any = None, *, session_id: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    """plugin.<id>.preset.set {name}: pick a preset (or "off") for the calling chat."""
+    name = str((params or {}).get("name") or "").strip().lower()
+    if not name:
+        raise ValueError("name is required")
+    conv = str(session_id or "")
+    agent_sid = _agent_session_id(conv)
+    result = _PRESETS.set_for_session(agent_sid, name)
+    result["session_id"] = conv or None
+    if result.get("ok"):
+        _notify_preset_changed(conv, result)
+    return result
+
+
+def preset_catalog_rpc(params: Any = None, *, session_id: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    """plugin.<id>.preset.catalog: presets plus this profile's toolsets, for the editor."""
+    return _PRESETS.catalog()
+
+
+def preset_save_rpc(params: Any = None, *, session_id: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    """plugin.<id>.preset.save {presets, default_preset, renames}: save the editor's presets."""
+    result = _PRESETS.save_presets(params if isinstance(params, dict) else {})
+    if result.get("ok") and session_id:
+        _notify_preset_changed(str(session_id), _PRESETS.state(_agent_session_id(str(session_id))))
+    return result
+
+
+def preset_default_rpc(params: Any = None, *, session_id: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    """plugin.<id>.preset.default {name}: the profile's preset for new chats ("off" = none)."""
+    return _PRESETS.set_default(str((params or {}).get("name") or ""))
+
+
+def preset_reset_rpc(params: Any = None, *, session_id: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    """plugin.<id>.preset.reset: drop the editor's presets and use config.yaml again."""
+    result = _PRESETS.reset_presets()
+    if session_id:
+        _notify_preset_changed(str(session_id), _PRESETS.state(_agent_session_id(str(session_id))))
+    return result
+
+
+def _register_preset_rpc(ctx) -> None:
+    global _PRESET_CTX
+    _PRESET_CTX = ctx
+    if not hasattr(ctx, "register_rpc"):
+        return
+    try:
+        ctx.register_rpc("preset.state", preset_state_rpc)
+        ctx.register_rpc("preset.set", preset_set_rpc)
+        ctx.register_rpc("preset.catalog", preset_catalog_rpc)
+        ctx.register_rpc("preset.save", preset_save_rpc)
+        ctx.register_rpc("preset.reset", preset_reset_rpc)
+        ctx.register_rpc("preset.default", preset_default_rpc)
+    except Exception as exc:  # noqa: BLE001 - older hosts: the slash command still works
+        logger.info("%s: desktop preset picker RPC unavailable: %s", PLUGIN_NAME, exc)
 
 
 def pre_turn_context_build(**kwargs: Any) -> Optional[Dict[str, Any]]:
@@ -1462,6 +1632,8 @@ def tool_request_middleware(**kwargs: Any) -> Optional[Dict[str, Any]]:
         return None
     if _disabled_router_must_not_touch(agent):
         return None
+    if _preset_blocks(session_id, tool_name):
+        return None  # the chat's tool preset blocks it: never widen the surface for it
     with _hook_fence(agent, session_id) as fence:
         admission = _call_admission_for_current(
             "middleware", agent, session_id, kwargs
@@ -1520,6 +1692,8 @@ def post_tool_call(**kwargs: Any) -> Optional[Dict[str, Any]]:
     if state._retry_pending or tool_name in (getattr(agent, "valid_tool_names", set()) or set()):
         return None
     if _disabled_router_must_not_touch(agent):
+        return None
+    if _preset_blocks(session_id, tool_name):
         return None
     started = time.monotonic()
     # One automatic recovery per turn: an overlapping callback that finds the

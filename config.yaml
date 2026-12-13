@@ -19,6 +19,31 @@ global:
     local_only: true
     retain_days: 30
 
+  # Tool presets: name your own (a-z, 0-9, '-', '_'), then pick one per chat with
+  # /router preset <name>  (or /router preset off). They work even when automatic
+  # routing above is off. A chat on a preset sends only these tools to the model;
+  # calls to other tools are blocked and the model is told which preset to switch to.
+  # Rename, edit or delete these examples. `hermes tools` lists your toolset names.
+  presets:
+    daily:
+      description: Everyday chat - web, reminders, looking at images, no coding tools
+      toolsets: [web, vision, cronjob, session_search]
+    research:
+      description: Web and browser research, reading files
+      toolsets: [web, browser, vision, session_search]
+      tools: [read_file, search_files]
+    coding:
+      description: Terminal, files and code
+      toolsets: [terminal, file, code_execution, web, delegation, session_search]
+  # Start every new chat on a preset (null = full tool list until you pick one).
+  default_preset: null
+  # Toolsets every preset keeps.
+  preset_always_include: [clarify, memory, skills, todo]
+  # A profile can override presets, default_preset or preset_always_include:
+  #   profiles:
+  #     my-profile:
+  #       default_preset: daily
+
 profiles:
   router-test:
     enabled: false

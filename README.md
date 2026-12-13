@@ -2,17 +2,82 @@
 
 > Part of the AtlasOmnia Hermes Agent toolset → [hermesagenttools.com/hermes-agent/](https://hermesagenttools.com/hermes-agent/)
 
-Experimental standalone Hermes Agent plugin for reducing first-turn tool-schema overhead without repeatedly changing the tool prefix later in the conversation.
+Choose which tools Hermes sends to the model for each chat. Use your own presets, let the optional router narrow the list on the first turn, or combine both. **0.3.0 is experimental.**
 
 > Test on a separate Hermes profile first. Do not install an experimental router directly on a primary profile.
 
 ## How it works
 
 <p align="center">
-  <img src="docs/tool-router-flow.svg" alt="Hermes Tool Router flow, with and without a classifier model: route the first turn with deterministic rules only or with an optional small classifier, narrow the tool list when confidence is high, fail open when uncertain, and add missing toolsets permanently for the session. By AtlasOmnia." width="100%">
+  <img src="docs/tool-router-flow.svg" alt="In Desktop Tools, daily is pinned for new chats and coding is selected for this chat. All tools overrides the default. Optional first-turn routing can narrow the tool list further and recover allowed tools later." width="100%">
 </p>
 
-The router classifies only the first turn. High-confidence routes send a smaller tool schema to the main model; uncertainty keeps the full surface. If a pruned registered tool is needed later, Hermes adds its owning toolset without re-pruning the session. The narrowed session carries a short catalog of everything it can load, so the model can still answer "what can you do?" accurately, and `/router off` turns routing off without a model call.
+A **preset** sets the tool list for one chat. **Automatic routing** is optional: it uses the first prompt to narrow that list when confident. If a later turn needs a tool the preset allows, the router can bring it back. `/router off` stops automatic routing; `/router preset off` clears the preset for this chat.
+
+## Tool presets: pick the tools for a chat
+
+Every tool Hermes offers is sent to the model on every turn and survives every compression. On a small local setup (for example a 16 GB GPU running Hermes at 64k context) that is a large, fixed slice of the window. If you know a chat will not involve coding, say so:
+
+```text
+/router preset            # list your presets and show this chat's
+/router preset daily      # this chat sends only the "daily" tools from the next message
+/router preset off        # back to the full tool list
+```
+
+In Hermes Desktop, open **Capabilities → Plugins**, rescan, and enable the plugin and its **Desktop** component. Look for **Tools** next to the model picker in a profile running the router.
+
+- **Pick a row** to change just this chat. On a fresh draft the picker runs `/router preset <name>` in that composer. Wait for the command response before sending your prompt. It creates a session without asking the model, so another chat cannot claim your choice. On older desktops, type the command yourself.
+- **Choose All tools** (`/router preset off`) to remove this chat’s preset, even if a default is pinned. This does not disable automatic routing or enable tools the host has disabled.
+- **Pin a row** to change the profile default for future chats. Pin **All tools** to clear the default. Existing chats keep their choices. Cron runs skip the default.
+
+**Edit presets...** at the bottom of that menu opens an editor: add, rename or delete presets, tick the toolsets each one keeps (the always-included ones are shown ticked), and choose which preset new chats start on. Saving writes `<profile>/plugin-data/hermes-token-router/presets.yaml`, which then replaces every preset setting in config.yaml (and is never touched by plugin updates). Chats pinned to a renamed preset follow the new name; chats on a deleted preset go back to all tools. **Use config.yaml** in the editor deletes that file.
+
+Presets are yours to name and fill in, in the plugin's config.yaml (the shipped `daily`, `research` and `coding` are examples to rename, edit or delete):
+
+```yaml
+global:
+  presets:
+    daily:
+      description: Everyday chat - web, reminders, looking at images
+      toolsets: [web, vision, cronjob, session_search]
+    coding:
+      toolsets: [terminal, file, code_execution, web, delegation, session_search]
+      tools: []            # optional single tools to add
+      exclude_tools: []    # optional tools to drop (also works for connector/MCP tool names)
+  default_preset: null     # or a preset name: every new chat starts on it
+  preset_always_include: [clarify, memory, skills, todo]
+```
+
+Names start with a letter or digit and use `a-z`, `0-9`, `-` and `_` (up to 32 characters). `off`, `none`, `clear`, `list` and `status` are reserved. A profile can override `presets`, `default_preset` and `preset_always_include` under `profiles.<name>`; `hermes tools` lists your toolset names.
+
+- **Per chat, and it sticks.** The choice is saved with the chat (`<profile>/plugin-data/hermes-token-router/presets-state.json`), survives restarts and follows the chat through context compression. Other chats are not affected.
+- **Tool-call checks.** A call to a tool outside the preset is blocked and the model is told which preset has it (for example "Ask the user to switch with /router preset coding"), so it can ask you. Subagents started with `delegate_task` run under the same preset (and are told to report back rather than ask you), and the router's automatic recovery never re-adds a tool the preset blocks.
+- **Works without automatic routing.** Presets apply even with routing `enabled: false`; with routing on, routing works inside the preset. `HERMES_TOKEN_ROUTER_ENABLED=0` turns presets off too.
+- **Cache friendly.** Filtering preserves tool order. Switching presets or expanding a routed toolset can invalidate a prompt cache.
+- **Skills are untouched.** The skills list in the system prompt stays as it is; `skills` is in `preset_always_include` so the model can still open them.
+
+Limits:
+
+- Presets reduce prompt size, not permissions. They rely on Hermes request middleware and pre-tool hooks; errors can leave a request or call unfiltered. Use host permissions for access control.
+
+- A preset governs Hermes-registered tools and any name you list in `exclude_tools`. Tools Hermes does not register itself (provider server tools, connector tools reached through `tool_call`) stay available unless you exclude them by name.
+- With Hermes tool search active, the `tool_search` catalog can still list tools outside the preset; calling them is blocked.
+- `code_execution` (and `terminal`) can run arbitrary commands, so a preset that includes them is not a sandbox.
+- New chats from `/new`, a branched chat and cron runs do not inherit a chat's preset; they start on `default_preset` (cron runs never do). One-shot `hermes -z` runs cannot take slash commands; use `default_preset`.
+- With automatic routing on and the chat narrowed to fewer tools, a call to a tool outside both is rejected by Hermes as "does not exist in this session" before the preset guard runs, so the model sees the available tools but not the switch hint.
+- If every tool in a request is outside the preset, no tools are sent. Once the chat already has tool calls in its history, some providers require a tools list, so that request is sent unfiltered (logged at INFO); calls are still blocked.
+- Tools a provider override adds through `extra_body.tools` are not filtered.
+- If another plugin also rewrites the model request (`llm_request` middleware), Hermes keeps the last plugin's version, which can undo the tool filtering (calls stay blocked). No bundled plugin does this today.
+
+Measured on a fresh Hermes install (default CLI tools, a fake model server recording the real requests; tokens estimated at 4 characters each):
+
+| Chat | Tools sent | Tool definitions | Est. tokens |
+|---|---|---|---|
+| No preset | 18 | 31,781 chars | ~7,900 |
+| `coding` | 16 | 27,658 chars | ~6,900 |
+| `daily` | 10 | 13,314 chars | ~3,300 (-58%) |
+
+Savings vary with enabled tools, presets and the provider. These are request sizes, not a measurement with a local model.
 
 ## Recommended: add a fast OpenRouter classifier
 
@@ -49,7 +114,7 @@ OpenRouter is used only for the small first-turn classification request; it does
 
 The classifier adds one short network request, so it is not a universal latency guarantee. The gain comes when better routing avoids sending a much larger tool schema to the main model.
 
-## v0.2 design
+## Automatic routing design
 
 - **First-turn routing:** deterministic intent classification narrows the live tool surface before the first provider request through stock Hermes hooks.
 - **Session-sticky surface:** later turns reuse the initial surface instead of reclassifying and shrinking it.
@@ -92,17 +157,19 @@ See [docs/compatibility.md](docs/compatibility.md).
 
 ## Install on a test profile
 
+From a Git checkout, with a fresh test profile and an empty plugin destination:
+
 ```bash
 hermes profile create router-test --clone
-mkdir -p ~/.hermes/profiles/router-test/plugins
-cp -R . ~/.hermes/profiles/router-test/plugins/hermes-token-router
+mkdir -p ~/.hermes/profiles/router-test/plugins/hermes-token-router
+git archive HEAD | tar -x -C ~/.hermes/profiles/router-test/plugins/hermes-token-router
 ```
 
 Enable the plugin in the test profile, then set `profiles.router-test.enabled: true` in the plugin's `config.yaml`. Start a fresh session after configuration changes.
 
 ## Configuration
 
-The safe default is disabled. Important v2 settings:
+Automatic routing is disabled by default. Presets are available independently, with no preset selected by default. Important v2 settings:
 
 ```yaml
 global:
@@ -172,6 +239,10 @@ python3 -m py_compile *.py tests/*.py benchmarks/*.py
 python3 -m pytest
 python3 benchmarks/run.py
 python3 -m build
+# Desktop tests (Node 24; no running Hermes app required)
+deps=$(mktemp -d)
+npm install --prefix "$deps" --ignore-scripts --no-save react@19.2.4 react-dom@19.2.4 jsdom@27.4.0
+HERMES_DESKTOP_NODE_MODULES="$deps/node_modules" node --test desktop/plugin.test.mjs
 ```
 
 The committed 506-record corpus is a synthetic regression suite. It validates deterministic contracts; it does not replace live full-tools-versus-routed E2E testing.

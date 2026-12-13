@@ -3,7 +3,20 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm install --prefix "$RUNNER_TEMP" --ignore-scripts --no-save react@19.2.4 react-dom@19.2.4 jsdom@27.4.0
+      - run: HERMES_DESKTOP_NODE_MODULES="$RUNNER_TEMP/node_modules" node --test desktop/plugin.test.mjs
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -19,3 +32,12 @@ jobs:
       - run: python -m pytest
       - run: python benchmarks/run.py
       - run: python -m build
+      - name: Check the packaged desktop picker
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          wheel, = Path('dist').glob('*.whl')
+          with ZipFile(wheel) as package:
+              assert package.read('hermes_token_router_plugin/desktop/plugin.js') == Path('desktop/plugin.js').read_bytes()
+          PY

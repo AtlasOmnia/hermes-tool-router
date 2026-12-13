@@ -3,10 +3,17 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/) with pre-release tags (e.g. `0.2.0rc1`).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-13
+
+Experimental release. Update the backend and desktop component together. The plugin ID stays `hermes-token-router`. Existing chats do not inherit a newly pinned default. Any unclaimed profile-wide choice from a development build is ignored; select it again in the intended chat.
 
 ### Added
 
+- Pin a profile default from the Tools menu (`preset.default`). Choosing a row on a fresh draft runs a session-bound slash command, including **All tools** to override a pinned default for just that chat.
+- The Python package includes the desktop picker, and CI runs the desktop tests and checks the wheel contents.
+- Desktop preset editor (**Edit presets...** in the Tools menu): create, rename, delete presets, pick their toolsets and the default preset. Saved per profile to `plugin-data/hermes-token-router/presets.yaml`, which overrides the config.yaml presets; renames carry pinned chats along. New plugin RPC methods `preset.catalog`, `preset.save`, `preset.reset`.
+- Desktop tool preset picker (`desktop/plugin.js`): a **Tools** button in the chat composer shows the chat's preset and switches it, through new plugin RPC methods `preset.state` / `preset.set`; a `preset.changed` session event keeps it in sync with `/router preset`. Hidden for profiles that do not run the router.
+- Tool presets: user-named tool lists in config.yaml, chosen per chat with `/router preset <name>` (or `off`), or for every new chat with `default_preset`. Filters the provider request through `llm_request` middleware (order kept, Anthropic cache marker preserved; chat completions, Anthropic, Responses, Gemini and Bedrock Converse shapes), blocks calls to tools outside the preset with a hint naming the preset that has them, applies `exclude_tools` to any name (connector/MCP tools too), runs `delegate_task` subagents under the parent's preset (following the parent through compaction), keeps automatic routing recovery from re-adding blocked tools, persists the choice per session in the plugin data dir (cross-process file lock), carries it across compaction, cleans up on session delete (including bulk deletes) and never applies the default to cron runs. Works with automatic routing off; the kill switch disables it.
 - `classifier.extra_body` (forwarded to the classifier `chat.completions` call) and `classifier.disable_thinking: true` sugar for reasoning-template local models (#20, #21).
 - One INFO `surface committed` line per committed surface; opt-in `global.debug_logging` writes a rotating `router-debug.log` (#20, #21).
 - `/router on|off|status|reset` slash command: switches routing for the running Hermes process without a model call or config change (CLI, desktop/TUI, gateways; not one-shot `-z`). `HERMES_TOKEN_ROUTER_ENABLED=0` stays a kill switch it cannot override; turning a config-disabled profile on keeps that profile's configured settings; status reports config, environment and override separately.
