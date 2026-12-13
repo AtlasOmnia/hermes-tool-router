@@ -9,10 +9,10 @@ Choose which tools Hermes sends to the model for each chat. Use your own presets
 ## How it works
 
 <p align="center">
-  <img src="docs/tool-router-flow.svg" alt="Hermes Tool Router flow, with and without a classifier model: route the first turn with deterministic rules only or with an optional small classifier, narrow the tool list when confidence is high, fail open when uncertain, and add missing toolsets permanently for the session. By AtlasOmnia." width="100%">
+  <img src="docs/tool-router-flow.svg" alt="In Desktop Tools, daily is pinned for new chats and coding is selected for this chat. All tools overrides the default. Optional first-turn routing can narrow the tool list further and recover allowed tools later." width="100%">
 </p>
 
-The router classifies only the first turn. High-confidence routes send a smaller tool schema to the main model; uncertainty keeps the full surface. If a pruned registered tool is needed later, Hermes adds its owning toolset without re-pruning the session. The narrowed session carries a short catalog of everything it can load, so the model can still answer "what can you do?" accurately, and `/router off` turns routing off without a model call.
+A **preset** sets the tool list for one chat. **Automatic routing** is optional: it uses the first prompt to narrow that list when confident. If a later turn needs a tool the preset allows, the router can bring it back. `/router off` stops automatic routing; `/router preset off` clears the preset for this chat.
 
 ## Tool presets: pick the tools for a chat
 
